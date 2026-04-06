@@ -25,12 +25,12 @@ RUN rm -rf /usr/share/nginx/html/*
 # Copy the built assets from the previous 'build' stage
 COPY --from=build /app/dist /usr/share/nginx/html
 
-# Create Nginx config TEMPLATE with $BACKEND_URL placeholder
-# envsubst will replace this at container startup
+# Create Nginx config TEMPLATE with $BACKEND_URL and $DNS_RESOLVER placeholders
+# envsubst will replace these at container startup
 RUN rm /etc/nginx/conf.d/default.conf
 RUN echo 'server { \
     listen 80; \
-    resolver 169.254.169.253 valid=10s ipv6=off; \
+    resolver ${DNS_RESOLVER} valid=10s ipv6=off; \
     location /api/ { \
         set $backend "http://${BACKEND_URL}"; \
         proxy_pass $backend; \
@@ -50,5 +50,7 @@ RUN echo 'server { \
 # Expose port 80 (This aligns with ECS and ALB configurations)
 EXPOSE 80
 
-# At startup: envsubst replaces $BACKEND_URL in template, then Nginx starts
-CMD ["/bin/sh", "-c", "envsubst '${BACKEND_URL}' < /etc/nginx/conf.d/default.conf.template > /etc/nginx/conf.d/default.conf && nginx -g 'daemon off;'"]
+# At startup: envsubst replaces $BACKEND_URL and $DNS_RESOLVER in template, then Nginx starts
+# DNS_RESOLVER defaults to 127.0.0.11 (Docker DNS) — override to 169.254.169.253 for ECS/Cloud Map
+CMD ["/bin/sh", "-c", "export DNS_RESOLVER=${DNS_RESOLVER:-127.0.0.11} && envsubst '${BACKEND_URL} ${DNS_RESOLVER}' < /etc/nginx/conf.d/default.conf.template > /etc/nginx/conf.d/default.conf && nginx -g 'daemon off;'"]
+

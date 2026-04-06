@@ -23,6 +23,10 @@
         {
           "name": "BACKEND_URL",
           "value": "$BACKEND_URL"
+        },
+        {
+          "name": "DNS_RESOLVER",
+          "value": "169.254.169.253"
         }
       ],
       "logConfiguration": {

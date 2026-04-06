@@ -1,88 +1,134 @@
 // ============================================================
-// useSSE — Custom React hook for Server-Sent Events
-// Replaces Supabase real-time subscriptions
+// useSSE — React hook for Server-Sent Events (Multi-Match)
+// Supports per-match channels and global channel
+// Includes auto-reconnect, online/offline detection, and
+// heartbeat watchdog for robust connectivity behind ALB
 // ============================================================
 
 import { useEffect, useRef, useCallback } from 'react';
-import { getSSEUrl } from '../api';
 
 /**
- * Hook to subscribe to SSE events from the backend.
- *
- * @param {Object} handlers - Object mapping event types to handler functions
- *   Example: {
- *     match_state_update: (data) => setMatchData(data),
- *     commentary_insert: (data) => addComment(data),
- *     commentary_delete: (data) => removeComment(data.id),
- *     roster_update: (data) => refreshRoster(),
- *   }
- * @param {boolean} enabled - Whether to connect (default true)
- * @returns {{ connected: boolean }}
+ * useSSE — connects to a match-specific or global SSE stream
+ * @param {Object} handlers - { event_type: (data) => void }
+ * @param {boolean} active - whether to connect
+ * @param {string|null} matchId - if provided → /api/events/:matchId; if null → /api/events (global)
+ * @param {Function|null} onReconnect - called after reconnection so the page can re-fetch full state
  */
-export default function useSSE(handlers, enabled = true) {
-    const eventSourceRef = useRef(null);
+export default function useSSE(handlers, active = true, matchId = null, onReconnect = null) {
     const handlersRef = useRef(handlers);
-    const connectedRef = useRef(false);
+    handlersRef.current = handlers;
 
-    // Keep handlers ref up to date without re-subscribing
+    const onReconnectRef = useRef(onReconnect);
+    onReconnectRef.current = onReconnect;
+
     useEffect(() => {
-        handlersRef.current = handlers;
-    }, [handlers]);
+        if (!active) return;
 
-    const connect = useCallback(() => {
-        if (eventSourceRef.current) {
-            eventSourceRef.current.close();
+        const url = matchId
+            ? `/api/events/${matchId}`
+            : `/api/events`;
+
+        let es;
+        let retryTimeout;
+        let retryDelay = 1000;
+        let wasConnected = false;
+        let watchdogTimer;
+
+        // Watchdog: if no message (including pings) for 65s, assume dead
+        const WATCHDOG_TIMEOUT = 65000;
+
+        function resetWatchdog() {
+            if (watchdogTimer) clearTimeout(watchdogTimer);
+            watchdogTimer = setTimeout(() => {
+                console.log('[SSE] Watchdog: No message for 65s — forcing reconnect');
+                if (es) es.close();
+                retryDelay = 1000;
+                connect();
+            }, WATCHDOG_TIMEOUT);
         }
 
-        const es = new EventSource(getSSEUrl());
-
-        es.onopen = () => {
-            connectedRef.current = true;
-        };
-
-        es.onmessage = (event) => {
-            try {
-                const parsed = JSON.parse(event.data);
-                const { type, data } = parsed;
-
-                if (type === 'connected') {
-                    connectedRef.current = true;
-                    return;
-                }
-
-                const handler = handlersRef.current[type];
-                if (handler) {
-                    handler(data);
-                }
-            } catch (err) {
-                console.error('SSE parse error:', err);
+        function connect() {
+            if (es) {
+                try { es.close(); } catch { /* ignore */ }
             }
-        };
 
-        es.onerror = () => {
-            connectedRef.current = false;
-            es.close();
-            // Auto-reconnect after 3 seconds
-            setTimeout(() => {
-                if (enabled) connect();
-            }, 3000);
-        };
+            es = new EventSource(url);
 
-        eventSourceRef.current = es;
-    }, [enabled]);
+            es.onopen = () => {
+                retryDelay = 1000; // reset backoff on success
+                resetWatchdog();
 
-    useEffect(() => {
-        if (!enabled) return;
+                // If this is a RECONNECTION (not initial), trigger full re-fetch
+                if (wasConnected && onReconnectRef.current) {
+                    console.log('[SSE] Reconnected — triggering full state re-fetch');
+                    onReconnectRef.current();
+                }
+                wasConnected = true;
+            };
+
+            es.onmessage = (event) => {
+                resetWatchdog(); // Any message resets the watchdog
+
+                try {
+                    const parsed = JSON.parse(event.data);
+                    const { type, data } = parsed;
+
+                    // Silently ignore ping messages (just reset watchdog)
+                    if (type === 'ping') return;
+
+                    if (type && handlersRef.current[type]) {
+                        handlersRef.current[type](data);
+                    }
+                } catch (err) {
+                    console.error('SSE parse error:', err);
+                }
+            };
+
+            es.onerror = () => {
+                es.close();
+                if (watchdogTimer) clearTimeout(watchdogTimer);
+                // Exponential backoff: 1s → 2s → 4s → max 8s
+                retryTimeout = setTimeout(() => {
+                    retryDelay = Math.min(retryDelay * 2, 8000);
+                    connect();
+                }, retryDelay);
+            };
+        }
+
+        // Force-reconnect helper (called by online event)
+        function forceReconnect() {
+            console.log('[SSE] Network online detected — forcing reconnect');
+            if (retryTimeout) clearTimeout(retryTimeout);
+            if (watchdogTimer) clearTimeout(watchdogTimer);
+            if (es) {
+                try { es.close(); } catch { /* ignore */ }
+            }
+            retryDelay = 1000;
+            // Small delay to let network stabilize
+            setTimeout(() => connect(), 500);
+        }
+
+        // Browser online/offline event listeners
+        function handleOnline() {
+            forceReconnect();
+        }
+
+        function handleOffline() {
+            console.log('[SSE] Network offline detected');
+            // The handlers can check navigator.onLine for UI updates
+        }
+
+        window.addEventListener('online', handleOnline);
+        window.addEventListener('offline', handleOffline);
 
         connect();
 
         return () => {
-            if (eventSourceRef.current) {
-                eventSourceRef.current.close();
-                eventSourceRef.current = null;
-            }
+            if (es) es.close();
+            if (retryTimeout) clearTimeout(retryTimeout);
+            if (watchdogTimer) clearTimeout(watchdogTimer);
+            window.removeEventListener('online', handleOnline);
+            window.removeEventListener('offline', handleOffline);
         };
-    }, [connect, enabled]);
-
-    return { connected: connectedRef.current };
+    }, [active, matchId]);
 }

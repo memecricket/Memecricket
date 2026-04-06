@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Send, Wifi, WifiOff, RefreshCw, Trash2, LockOpen, Edit2, X, Check, Users } from 'lucide-react';
-import AdminAuth from './AdminAuth';
+import { useParams, Link } from 'react-router-dom';
+import { Send, Wifi, WifiOff, RefreshCw, Trash2, LockOpen, Edit2, X, Check, Users, ArrowLeft, Sparkles } from 'lucide-react';
 import * as api from '../api';
 import useSSE from '../hooks/useSSE';
 
@@ -18,9 +18,7 @@ import BrandLogo from '../components/BrandLogo';
 import ThemeToggle from '../components/ThemeToggle';
 
 export default function AdminView() {
-  const [isAuthenticated, setIsAuthenticated] = useState(
-    localStorage.getItem("isAdminEnabled") === "true"
-  );
+  const { matchId } = useParams();
 
   const [matchData, setMatchData] = useState({
     team1: "IND", team2: "PAK", score: 0, wickets: 0, overs: 0.0, recentBall: "-", target_score: 0, equation: "", inning: 1, match_format: "T20",
@@ -100,8 +98,8 @@ export default function AdminView() {
 
   // Fetch helper for roster
   const refreshRoster = useCallback(async () => {
-    try { const data = await api.getRoster(); setRosterList(data); } catch (e) { console.error('Roster fetch error:', e); }
-  }, []);
+    try { const data = await api.getRoster(matchId); setRosterList(data); } catch (e) { console.error('Roster fetch error:', e); }
+  }, [matchId]);
 
   useEffect(() => {
     const style = document.createElement('style');
@@ -109,41 +107,64 @@ export default function AdminView() {
     document.head.appendChild(style);
   }, []);
 
-  // SSE real-time event handlers (replaces Supabase channels)
-  const sseHandlers = useCallback(() => ({
-    match_state_update: (data) => { setMatchData(mapMatchState(data)); },
+  // Full state re-fetch on SSE reconnect (handles internet drops)
+  const handleReconnect = useCallback(async () => {
+    try {
+      const [commData, matchDataFetch] = await Promise.all([
+        api.getCommentary(matchId),
+        api.getMatchState(matchId)
+      ]);
+      if (commData) setCommentary(commData);
+      if (matchDataFetch) {
+        setMatchData(mapMatchState(matchDataFetch));
+        setTargetInput(matchDataFetch.target_score ?? "");
+      }
+      setIsConnected(true);
+    } catch (e) { console.error('Reconnect re-fetch error:', e); setIsConnected(false); }
+    refreshRoster();
+  }, [matchId, refreshRoster]);
+
+  // SSE real-time event handlers (match-scoped)
+  const sseHandlers = {
+    match_state_update: (data) => { setMatchData(mapMatchState(data)); setIsConnected(true); },
     commentary_insert: (data) => { setCommentary(prev => prev.some(c => c.id === data.id) ? prev : [data, ...prev]); },
     commentary_update: (data) => { setCommentary(prev => prev.map(c => c.id === data.id ? data : c)); },
     commentary_delete: (data) => { setCommentary(prev => prev.filter(c => c.id !== data.id)); },
     commentary_clear: () => { setCommentary([]); },
     roster_update: () => { refreshRoster(); },
     roster_clear: () => { setRosterList([]); },
-  }), [refreshRoster]);
+  };
 
-  useSSE(sseHandlers(), true);
+  useSSE(sseHandlers, true, matchId, handleReconnect);
 
-  // Initial data fetch (replaces Supabase queries)
+  // Initial data fetch
   useEffect(() => {
+    if (!matchId) return;
     setIsConnected(true);
 
     const fetchInitialData = async () => {
       try {
         const [commData, matchDataFetch] = await Promise.all([
-          api.getCommentary(),
-          api.getMatchState()
+          api.getCommentary(matchId),
+          api.getMatchState(matchId)
         ]);
         if (commData) setCommentary(commData);
         if (matchDataFetch) {
           setMatchData(mapMatchState(matchDataFetch));
           setTargetInput(matchDataFetch.target_score ?? "");
           setStrikerInput(""); setNonStrikerInput(""); setBowlerInput("");
+          // Pre-fill setup form from match state
+          setSetupTeam1(matchDataFetch.team1 || 'IND');
+          setSetupTeam2(matchDataFetch.team2 || 'PAK');
+          setSetupVenue(matchDataFetch.venue || '');
+          setSetupMatchFormat(matchDataFetch.match_format || 'T20');
         }
       } catch (e) { console.error('Initial fetch error:', e); setIsConnected(false); }
     };
 
     fetchInitialData();
     refreshRoster();
-  }, [refreshRoster]);
+  }, [matchId, refreshRoster]);
 
   const handleAdminSubmit = async (e) => {
     e.preventDefault();
@@ -477,10 +498,10 @@ export default function AdminView() {
 
     if (!isWicketModalPending) {
       // Push Commentary
-      try { await api.insertCommentary(timelinePayload); } catch (e) { console.error("Error inserting", e); alert("Failed to post timeline."); }
+      try { await api.insertCommentary(matchId, timelinePayload); } catch (e) { console.error("Error inserting", e); alert("Failed to post timeline."); }
 
       // Push Match State Update
-      try { await api.updateMatchState(msPayload); } catch (e) { console.error("Update score error:", e); }
+      try { await api.updateMatchState(matchId, msPayload); } catch (e) { console.error("Update score error:", e); }
     }
 
     // --- STEP 7: UPDATE ROSTER PLAYER STATS (Absolute Addition) ---
@@ -530,7 +551,7 @@ export default function AdminView() {
       // Update Striker stats in roster
       if (oldStriker && oldStriker !== "Striker") {
         try {
-          const rows = await api.queryRoster({ player_name: oldStriker, team: matchData.team1, inning: matchData.inning, limit: 1 });
+          const rows = await api.queryRoster(matchId, { player_name: oldStriker, team: matchData.team1, inning: matchData.inning, limit: 1 });
           const strikerRow = rows[0];
           if (strikerRow) {
             const updatePayload = {
@@ -545,7 +566,7 @@ export default function AdminView() {
             if ((activeScore.runs === 6 && !activeScore.extraType && !activeScore.isWicket) || (isNBOffBat && activeScore.runs === 6)) {
               updatePayload.sixes_count = (strikerRow.sixes_count || 0) + 1;
             }
-            await api.updateRosterEntry(updatePayload);
+            await api.updateRosterEntry(matchId, updatePayload);
           }
         } catch (e) { console.error('Striker roster update error:', e); }
       }
@@ -553,10 +574,10 @@ export default function AdminView() {
       // Update Bowler stats in roster
       if (oldBowler && oldBowler.trim() !== "") {
         try {
-          const rows = await api.queryRoster({ player_name: oldBowler, team: matchData.team2, inning: matchData.inning, limit: 1 });
+          const rows = await api.queryRoster(matchId, { player_name: oldBowler, team: matchData.team2, inning: matchData.inning, limit: 1 });
           const bowlerRow = rows[0];
           if (bowlerRow) {
-            await api.updateRosterEntry({
+            await api.updateRosterEntry(matchId, {
               player_name: oldBowler, team: matchData.team2, inning: matchData.inning,
               runs_conceded: (bowlerRow.runs_conceded || 0) + bowlerDeliveryRuns,
               balls_bowled: (bowlerRow.balls_bowled || 0) + bowlerDeliveryBalls,
@@ -580,7 +601,7 @@ export default function AdminView() {
       const overNum = Math.floor(newOvers);
       const bowlerFig = `${oldBowler} ${bWickets}/${bRunsConceded} (${Math.floor(bBallsBowled / 6)}.${bBallsBowled % 6})`;
       const batFig = `${finalStriker} ${finalSRuns}(${finalSBalls})* | ${finalNonStriker} ${finalNSRuns}(${finalNSBalls})`;
-      await api.insertCommentary({
+      await api.insertCommentary(matchId, {
         type: 'event',
         text: `END OF OVER ${overNum} | 🎳 ${bowlerFig} | 🏏 ${batFig}`,
         overs: null, event_badge: null, bowler_batter_title: null
@@ -589,7 +610,7 @@ export default function AdminView() {
 
     // Auto-post match result when match is won
     if (newEquation && (newEquation.includes('won') || newEquation.includes('Tied'))) {
-      await api.insertCommentary({
+      await api.insertCommentary(matchId, {
         type: 'event',
         text: `🏆 MATCH RESULT: ${newEquation}`,
         overs: null, event_badge: null, bowler_batter_title: null
@@ -735,21 +756,21 @@ export default function AdminView() {
 
     // --- ROSTER UPDATES ---
     // 1. Update outgoing batter status
-    await api.updateRosterEntry({ player_name: outBatter, team: matchData.team1, inning: matchData.inning, status: 'out' });
+    await api.updateRosterEntry(matchId, { player_name: outBatter, team: matchData.team1, inning: matchData.inning, status: 'out' });
     // 2. Update incoming batter status (skip for last wicket)
     if (!isLastWicket && nextBatter) {
-      const maxRows = await api.queryRoster({ team: matchData.team1, inning: matchData.inning, batting_position_not_null: 'true', order_by: 'batting_position:desc', limit: 1 });
+      const maxRows = await api.queryRoster(matchId, { team: matchData.team1, inning: matchData.inning, batting_position_not_null: 'true', order_by: 'batting_position:desc', limit: 1 });
       const nextPos = (maxRows && maxRows.length > 0 && maxRows[0].batting_position != null) ? maxRows[0].batting_position + 1 : 1;
-      await api.updateRosterEntry({ player_name: nextBatter, team: matchData.team1, inning: matchData.inning, status: 'batting', batting_position: nextPos });
+      await api.updateRosterEntry(matchId, { player_name: nextBatter, team: matchData.team1, inning: matchData.inning, status: 'batting', batting_position: nextPos });
     }
 
     // 3. Update striker roster stats (balls faced + runs if RO)
     if (oldStriker && oldStriker !== "Striker") {
       try {
-        const sRows = await api.queryRoster({ player_name: oldStriker, team: matchData.team1, inning: matchData.inning, limit: 1 });
+        const sRows = await api.queryRoster(matchId, { player_name: oldStriker, team: matchData.team1, inning: matchData.inning, limit: 1 });
         const sRow = sRows[0];
         if (sRow) {
-          await api.updateRosterEntry({
+          await api.updateRosterEntry(matchId, {
             player_name: oldStriker, team: matchData.team1, inning: matchData.inning,
             runs_scored: (sRow.runs_scored || 0) + (isRunOut ? runsCompleted : 0),
             balls_faced: (sRow.balls_faced || 0) + 1
@@ -766,15 +787,15 @@ export default function AdminView() {
       else if (dismissalType === 'Stumped') dText = `st ${wicketFielder || '?'} b ${oldBowler}`;
       else if (dismissalType === 'Run Out') dText = `run out (${wicketFielder || '?'})`;
       else if (dismissalType === 'Hit Wicket') dText = `hit wicket b ${oldBowler}`;
-      await api.updateRosterEntry({ player_name: outBatter, team: matchData.team1, inning: matchData.inning, dismissal_text: dText });
+      await api.updateRosterEntry(matchId, { player_name: outBatter, team: matchData.team1, inning: matchData.inning, dismissal_text: dText });
     }
     // 4. Update bowler roster stats
     if (oldBowler && oldBowler.trim() !== "") {
       try {
-        const bRows = await api.queryRoster({ player_name: oldBowler, team: matchData.team2, inning: matchData.inning, limit: 1 });
+        const bRows = await api.queryRoster(matchId, { player_name: oldBowler, team: matchData.team2, inning: matchData.inning, limit: 1 });
         const bRow = bRows[0];
         if (bRow) {
-          await api.updateRosterEntry({
+          await api.updateRosterEntry(matchId, {
             player_name: oldBowler, team: matchData.team2, inning: matchData.inning,
             runs_conceded: (bRow.runs_conceded || 0) + runsCompleted,
             balls_bowled: (bRow.balls_bowled || 0) + 1,
@@ -785,8 +806,8 @@ export default function AdminView() {
     }
 
     // --- DB PUSH ---
-    try { await api.updateMatchState(msPayload); } catch (e) { console.error("Update score error:", e); }
-    try { await api.insertCommentary(timelinePayload); } catch (e) { console.error("Error inserting", e); }
+    try { await api.updateMatchState(matchId, msPayload); } catch (e) { console.error("Update score error:", e); }
+    try { await api.insertCommentary(matchId, timelinePayload); } catch (e) { console.error("Error inserting", e); }
 
     // --- CLEANUP ---
     if (bowlerName === "") {
@@ -797,7 +818,7 @@ export default function AdminView() {
       const overNum = Math.floor(newOvers);
       const bowlerFig = `${oldBowler} ${bWickets}/${bRunsConceded} (${Math.floor(bBallsBowled / 6)}.${bBallsBowled % 6})`;
       const batFig = `${finalStriker} ${finalSRuns}(${finalSBalls})* | ${finalNonStriker} ${finalNSRuns}(${finalNSBalls})`;
-      await api.insertCommentary({
+      await api.insertCommentary(matchId, {
         type: 'event',
         text: `END OF OVER ${overNum} | \ud83c\udfb3 ${bowlerFig} | \ud83c\udfcf ${batFig}`,
         overs: null, event_badge: null, bowler_batter_title: null
@@ -806,7 +827,7 @@ export default function AdminView() {
 
     // Auto-post match result when match is won (wicket can trigger all-out or run chase)
     if (newEquation && (newEquation.includes('won') || newEquation.includes('Tied'))) {
-      await api.insertCommentary({
+      await api.insertCommentary(matchId, {
         type: 'event',
         text: `\ud83c\udfc6 MATCH RESULT: ${newEquation}`,
         overs: null, event_badge: null, bowler_batter_title: null
@@ -834,7 +855,7 @@ export default function AdminView() {
       const autoTarget = matchData.score + 1;
 
       try {
-        await api.updateMatchState({
+        await api.updateMatchState(matchId, {
           inning: 2,
           target_score: autoTarget,
           equation: `Need ${autoTarget} runs`,
@@ -852,7 +873,7 @@ export default function AdminView() {
       } catch (e) { console.error("Toggle inning error", e); return; }
 
       // Post Innings Break event to feed
-      await api.insertCommentary({
+      await api.insertCommentary(matchId, {
         type: 'event',
         text: `INNINGS BREAK: Target set to ${autoTarget}`,
         overs: null, event_badge: null, bowler_batter_title: null
@@ -878,7 +899,7 @@ export default function AdminView() {
       ];
 
       if (inning2Rows.length > 0) {
-        await api.insertRoster(inning2Rows);
+        await api.insertRoster(matchId, inning2Rows);
       }
 
       // Update local UI state
@@ -894,7 +915,7 @@ export default function AdminView() {
     // Switching back to Inning 1 (or any other transition)
     const target = parseInt(targetInput) || matchData.target_score;
     try {
-      await api.updateMatchState({
+      await api.updateMatchState(matchId, {
         inning: newInning, target_score: target, equation: "",
         updated_at: new Date().toISOString()
       });
@@ -903,14 +924,14 @@ export default function AdminView() {
 
   const updateMatchFormat = async (format) => {
     try {
-      await api.updateMatchState({ match_format: format, updated_at: new Date().toISOString() });
+      await api.updateMatchState(matchId, { match_format: format, updated_at: new Date().toISOString() });
     } catch (e) { console.error("Update format error", e); }
   };
 
   const updateTarget = async () => {
     const target = parseInt(targetInput) || 0;
     try {
-      await api.updateMatchState({ target_score: target, updated_at: new Date().toISOString() });
+      await api.updateMatchState(matchId, { target_score: target, updated_at: new Date().toISOString() });
     } catch (e) { console.error("Update target error", e); }
   };
 
@@ -938,13 +959,13 @@ export default function AdminView() {
     }
 
     if (Object.keys(updates).length > 1) {
-      try { await api.updateMatchState(updates); } catch (e) { console.error("Update roster error", e); }
+      try { await api.updateMatchState(matchId, updates); } catch (e) { console.error("Update roster error", e); }
       setMatchData(prev => ({ ...prev, ...updates }));
 
       const assignBattingPosition = async (playerName) => {
-        const maxRows = await api.queryRoster({ team: matchData.team1, inning: matchData.inning, batting_position_not_null: 'true', order_by: 'batting_position:desc', limit: 1 });
+        const maxRows = await api.queryRoster(matchId, { team: matchData.team1, inning: matchData.inning, batting_position_not_null: 'true', order_by: 'batting_position:desc', limit: 1 });
         const nextPos = (maxRows && maxRows.length > 0 && maxRows[0].batting_position != null) ? maxRows[0].batting_position + 1 : 1;
-        await api.updateRosterEntry({ player_name: playerName, team: matchData.team1, inning: matchData.inning, status: 'batting', batting_position: nextPos });
+        await api.updateRosterEntry(matchId, { player_name: playerName, team: matchData.team1, inning: matchData.inning, status: 'batting', batting_position: nextPos });
       };
 
       if (updates.striker_name && updates.striker_name !== matchData.striker_name) {
@@ -960,7 +981,7 @@ export default function AdminView() {
 
   const manuallySwapStrike = async () => {
     try {
-      await api.updateMatchState({
+      await api.updateMatchState(matchId, {
         striker_name: matchData.non_striker_name, non_striker_name: matchData.striker_name,
         striker_runs: matchData.non_striker_runs, striker_balls: matchData.non_striker_balls,
         non_striker_runs: matchData.striker_runs, non_striker_balls: matchData.striker_balls,
@@ -971,9 +992,9 @@ export default function AdminView() {
 
   const clearFeed = async () => {
     if (window.confirm("Are you sure? This will wipe ALL commentary, rosters, and reset the match back to Setup.")) {
-      await api.deleteAllCommentary();
-      await api.deleteAllRoster();
-      await api.updateMatchState({
+      await api.deleteAllCommentary(matchId);
+      await api.deleteAllRoster(matchId);
+      await api.updateMatchState(matchId, {
         match_status: 'setup',
         team1: '', team2: '', venue: '', toss_winner: '', toss_decision: '',
         score: 0, wickets: 0, overs: 0, recent_ball: '-', target_score: 0, equation: '', inning: 1,
@@ -991,7 +1012,7 @@ export default function AdminView() {
 
   const deleteSingleComment = async (id) => {
     if (window.confirm("Delete this delivery from the feed?")) {
-      try { await api.deleteCommentary(id); } catch (e) { console.error("Delete error:", e); }
+      try { await api.deleteCommentary(matchId, id); } catch (e) { console.error("Delete error:", e); }
     }
   };
 
@@ -1005,13 +1026,13 @@ export default function AdminView() {
     if (adminInput.includes('<blockquote')) { type = 'tweet'; }
     else if (urlRegex.test(adminInput.trim())) { type = 'tweet'; }
 
-    await api.insertCommentary({ type, text: payloadText, overs: null, event_badge: null, bowler_batter_title: null });
+    await api.insertCommentary(matchId, { type, text: payloadText, overs: null, event_badge: null, bowler_batter_title: null });
     setAdminInput("");
   };
 
   const saveCommentEdit = async (id) => {
     try {
-      await api.updateCommentary(id, { text: editText, event_badge: editBadge || null });
+      await api.updateCommentary(matchId, id, { text: editText, event_badge: editBadge || null });
     } catch (e) { console.error("Update error:", e); }
     setEditingCommentId(null);
   };
@@ -1019,7 +1040,7 @@ export default function AdminView() {
   const resetScore = async () => {
     if (window.confirm("Are you sure you want to reset the Score and Overs to 0?")) {
       try {
-        await api.updateMatchState({
+        await api.updateMatchState(matchId, {
           score: 0, wickets: 0, overs: 0, recent_ball: "-", equation: "",
           striker_runs: 0, striker_balls: 0, non_striker_runs: 0, non_striker_balls: 0,
           bowler_runs_conceded: 0, bowler_wickets: 0, bowler_balls_bowled: 0, is_free_hit: false,
@@ -1029,7 +1050,7 @@ export default function AdminView() {
           updated_at: new Date().toISOString()
         });
       } catch (e) { console.error("Reset score error", e); }
-      await api.resetAllRosterStats();
+      await api.resetAllRosterStats(matchId);
       setCommEvent("");
       setStrikerInput(""); setNonStrikerInput(""); setBowlerInput("");
     }
@@ -1049,14 +1070,14 @@ export default function AdminView() {
     ];
 
     if (rosterPayload.length > 0) {
-      try { await api.insertRoster(rosterPayload); } catch (e) { console.error("Roster insert error", e); }
+      try { await api.insertRoster(matchId, rosterPayload); } catch (e) { console.error("Roster insert error", e); }
     }
 
     const tossWinnerName = setupTossWinner === 'team1' ? setupTeam1.trim() : setupTeam2.trim();
     const tossText = `${tossWinnerName} won the toss and chose to ${setupTossDecision}`;
 
     try {
-      await api.updateMatchState({
+      await api.updateMatchState(matchId, {
         team1: setupTeam1.trim(), team2: setupTeam2.trim(), venue: setupVenue.trim(),
         toss_winner: tossWinnerName, toss_decision: setupTossDecision,
         match_status: 'live', match_format: setupMatchFormat,
@@ -1071,7 +1092,7 @@ export default function AdminView() {
       });
     } catch (e) { console.error("Start match error", e); return; }
 
-    await api.insertCommentary({
+    await api.insertCommentary(matchId, {
       type: 'event',
       text: `🏏 MATCH START: ${tossText}. ${setupVenue.trim() ? 'Venue: ' + setupVenue.trim() : ''}`,
       overs: null, event_badge: null, bowler_batter_title: null
@@ -1103,7 +1124,7 @@ export default function AdminView() {
     return "bg-white text-slate-700 border border-slate-300";
   };
 
-  if (!isAuthenticated) return <AdminAuth onLogin={() => setIsAuthenticated(true)} />;
+
 
   const isBowlerEmpty = !matchData.bowler_name || matchData.bowler_name.trim() === "";
   const isMatchWon = matchData.equation && (matchData.equation.includes('won') || matchData.equation.includes('Tied'));
@@ -1118,6 +1139,9 @@ export default function AdminView() {
           <div className="w-full max-w-2xl bg-white/10 backdrop-blur-xl rounded-3xl p-8 shadow-2xl border border-white/20">
             <div className="text-center mb-8">
               <div className="flex items-center justify-center mb-6">
+                <Link to="/admin" className="absolute left-8 top-8 text-slate-400 hover:text-white transition-colors">
+                  <ArrowLeft size={20} />
+                </Link>
                 <BrandLogo className="h-20 w-auto" />
               </div>
               <h1 className="text-3xl font-black text-white tracking-tight">Match Setup</h1>
@@ -1201,6 +1225,9 @@ export default function AdminView() {
               {/* Admin Control Bar */}
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-4 gap-3">
                 <div className="flex items-center space-x-3">
+                  <Link to="/admin" className="text-slate-400 hover:text-white transition-colors">
+                    <ArrowLeft size={18} />
+                  </Link>
                   <BrandLogo className="w-40 sm:w-48 h-auto" />
                   <span className="text-[10px] font-bold bg-rose-600 text-white px-2 py-0.5 rounded-full animate-pulse ml-2 mt-1">ADMIN</span>
                 </div>
@@ -1361,6 +1388,24 @@ export default function AdminView() {
                     </div>
                   </div>
                 </form>
+              </div>
+
+              {/* Animation Toolbar — Triggers broadcast to Public viewers */}
+              <div className="bg-gradient-to-r from-purple-50 via-indigo-50 to-purple-50 dark:from-purple-950/30 dark:via-indigo-950/30 dark:to-purple-950/30 p-4 rounded-2xl shadow-md border border-purple-200/60 dark:border-purple-800/40 shrink-0 transition-colors duration-300">
+                <div className="flex items-center gap-2 mb-3">
+                  <Sparkles size={14} className="text-purple-500" />
+                  <span className="text-xs font-black text-purple-500 dark:text-purple-400 tracking-widest uppercase">Broadcast Animations</span>
+                  <span className="text-[9px] text-purple-400 dark:text-purple-500 font-medium ml-auto">Shows on Public page only</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button onClick={() => api.triggerAnimation(matchId, 'golden_duck')} className="px-3 py-2 bg-gradient-to-r from-yellow-400 to-amber-500 text-white text-[11px] font-black rounded-xl shadow hover:shadow-lg active:scale-95 transition-all">🥇 Golden Duck</button>
+                  <button onClick={() => api.triggerAnimation(matchId, 'silver_duck')} className="px-3 py-2 bg-gradient-to-r from-slate-300 to-slate-400 text-slate-800 text-[11px] font-black rounded-xl shadow hover:shadow-lg active:scale-95 transition-all">🥈 Silver Duck</button>
+                  <button onClick={() => api.triggerAnimation(matchId, 'duck')} className="px-3 py-2 bg-gradient-to-r from-orange-300 to-orange-400 text-white text-[11px] font-black rounded-xl shadow hover:shadow-lg active:scale-95 transition-all">🦆 Duck</button>
+                  <button onClick={() => api.triggerAnimation(matchId, 'fire_sr')} className="px-3 py-2 bg-gradient-to-r from-red-500 to-orange-500 text-white text-[11px] font-black rounded-xl shadow hover:shadow-lg active:scale-95 transition-all">🔥 Fire SR</button>
+                  <button onClick={() => api.triggerAnimation(matchId, 'slow_sr')} className="px-3 py-2 bg-gradient-to-r from-slate-400 to-slate-500 text-white text-[11px] font-black rounded-xl shadow hover:shadow-lg active:scale-95 transition-all">🐢 Slow SR</button>
+                  <button onClick={() => api.triggerAnimation(matchId, 'good_economy')} className="px-3 py-2 bg-gradient-to-r from-emerald-500 to-green-500 text-white text-[11px] font-black rounded-xl shadow hover:shadow-lg active:scale-95 transition-all">🎯 Great Econ</button>
+                  <button onClick={() => api.triggerAnimation(matchId, 'bad_economy')} className="px-3 py-2 bg-gradient-to-r from-red-600 to-rose-600 text-white text-[11px] font-black rounded-xl shadow hover:shadow-lg active:scale-95 transition-all">💸 Bad Econ</button>
+                </div>
               </div>
 
               {/* Live Feed Preview */}

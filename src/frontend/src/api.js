@@ -1,134 +1,198 @@
 // ============================================================
-// Centralized API Client — Replaces direct Supabase calls
+// Frontend API Layer — Multi-Match
+// All calls scoped by matchId; uses Vite proxy (/api prefix)
 // ============================================================
 
-const API_BASE = import.meta.env.VITE_API_URL || '/api';
+const API_BASE = '';  // uses Vite proxy in dev, Nginx proxy in prod
 
-async function request(path, options = {}) {
-    const url = `${API_BASE}${path}`;
-    const res = await fetch(url, {
-        headers: { 'Content-Type': 'application/json', ...options.headers },
-        ...options,
-    });
+// ── MATCHES ──────────────────────────────────────────────────
 
-    if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: res.statusText }));
-        throw new Error(err.error || `API error: ${res.status}`);
-    }
-
+export async function getMatches() {
+    const res = await fetch(`${API_BASE}/api/matches`);
+    if (!res.ok) throw new Error('Failed to fetch matches');
     return res.json();
 }
 
-// ── Match State ──────────────────────────────────────────────
-
-export async function getMatchState() {
-    return request('/match-state');
-}
-
-export async function updateMatchState(data) {
-    return request('/match-state', {
-        method: 'PUT',
+export async function createMatch(data) {
+    const res = await fetch(`${API_BASE}/api/matches`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
     });
+    if (!res.ok) throw new Error('Failed to create match');
+    return res.json();
 }
 
-// ── Commentary ───────────────────────────────────────────────
-
-export async function getCommentary(limit = 50) {
-    return request(`/commentary?limit=${limit}`);
-}
-
-export async function insertCommentary(item) {
-    return request('/commentary', {
-        method: 'POST',
-        body: JSON.stringify(item),
+export async function deleteMatch(matchId) {
+    const res = await fetch(`${API_BASE}/api/matches/${matchId}`, {
+        method: 'DELETE',
     });
+    if (!res.ok) throw new Error('Failed to delete match');
+    return res.json();
 }
 
-export async function insertCommentaryBulk(items) {
-    return request('/commentary/bulk', {
-        method: 'POST',
-        body: JSON.stringify(items),
-    });
+// ── MATCH STATE ──────────────────────────────────────────────
+
+export async function getMatchState(matchId) {
+    const res = await fetch(`${API_BASE}/api/match-state/${matchId}`);
+    if (!res.ok) throw new Error('Failed to fetch match state');
+    return res.json();
 }
 
-export async function updateCommentary(id, data) {
-    return request(`/commentary/${id}`, {
+export async function updateMatchState(matchId, data) {
+    const res = await fetch(`${API_BASE}/api/match-state/${matchId}`, {
         method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
     });
+    if (!res.ok) throw new Error('Failed to update match state');
+    return res.json();
 }
 
-export async function deleteCommentary(id) {
-    return request(`/commentary/${id}`, {
-        method: 'DELETE',
-    });
+// ── COMMENTARY ───────────────────────────────────────────────
+
+export async function getCommentary(matchId) {
+    const res = await fetch(`${API_BASE}/api/commentary/${matchId}`);
+    if (!res.ok) throw new Error('Failed to fetch commentary');
+    return res.json();
 }
 
-export async function deleteAllCommentary() {
-    return request('/commentary', {
-        method: 'DELETE',
-    });
-}
-
-// ── Roster ───────────────────────────────────────────────────
-
-export async function getRoster() {
-    return request('/roster');
-}
-
-export async function insertRoster(items) {
-    return request('/roster', {
+export async function insertCommentary(matchId, data) {
+    const res = await fetch(`${API_BASE}/api/commentary/${matchId}`, {
         method: 'POST',
-        body: JSON.stringify(items),
-    });
-}
-
-export async function updateRosterEntry(data) {
-    return request('/roster', {
-        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
     });
+    if (!res.ok) throw new Error('Failed to insert commentary');
+    return res.json();
 }
 
-export async function updateRosterBulk(items) {
-    return request('/roster/bulk', {
-        method: 'PUT',
+export async function insertCommentaryBulk(matchId, items) {
+    const res = await fetch(`${API_BASE}/api/commentary/${matchId}/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(items),
     });
+    if (!res.ok) throw new Error('Failed to insert bulk commentary');
+    return res.json();
 }
 
-export async function deleteAllRoster() {
-    return request('/roster', {
+export async function updateCommentary(matchId, id, data) {
+    const res = await fetch(`${API_BASE}/api/commentary/${matchId}/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+    });
+    if (!res.ok) throw new Error('Failed to update commentary');
+    return res.json();
+}
+
+export async function deleteCommentary(matchId, id) {
+    const res = await fetch(`${API_BASE}/api/commentary/${matchId}/${id}`, {
         method: 'DELETE',
     });
+    if (!res.ok) throw new Error('Failed to delete commentary');
+    return res.json();
 }
 
-export async function resetAllRosterStats() {
-    return request('/roster/reset-all', {
+export async function deleteAllCommentary(matchId) {
+    const res = await fetch(`${API_BASE}/api/commentary/${matchId}`, {
+        method: 'DELETE',
+    });
+    if (!res.ok) throw new Error('Failed to delete all commentary');
+    return res.json();
+}
+
+// ── ROSTER ───────────────────────────────────────────────────
+
+export async function getRoster(matchId) {
+    const res = await fetch(`${API_BASE}/api/roster/${matchId}`);
+    if (!res.ok) throw new Error('Failed to fetch roster');
+    return res.json();
+}
+
+export async function insertRoster(matchId, data) {
+    const res = await fetch(`${API_BASE}/api/roster/${matchId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+    });
+    if (!res.ok) throw new Error('Failed to insert roster');
+    return res.json();
+}
+
+export async function updateRosterEntry(matchId, data) {
+    const res = await fetch(`${API_BASE}/api/roster/${matchId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+    });
+    if (!res.ok) throw new Error('Failed to update roster entry');
+    return res.json();
+}
+
+export async function bulkUpdateRoster(matchId, items) {
+    const res = await fetch(`${API_BASE}/api/roster/${matchId}/bulk`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(items),
+    });
+    if (!res.ok) throw new Error('Failed to bulk update roster');
+    return res.json();
+}
+
+export async function deleteAllRoster(matchId) {
+    const res = await fetch(`${API_BASE}/api/roster/${matchId}`, {
+        method: 'DELETE',
+    });
+    if (!res.ok) throw new Error('Failed to delete roster');
+    return res.json();
+}
+
+export async function resetAllRosterStats(matchId) {
+    const res = await fetch(`${API_BASE}/api/roster/${matchId}/reset-all`, {
         method: 'PUT',
     });
+    if (!res.ok) throw new Error('Failed to reset roster stats');
+    return res.json();
 }
 
-export async function queryRoster(params) {
-    const searchParams = new URLSearchParams();
-    for (const [key, val] of Object.entries(params)) {
-        if (val !== undefined && val !== null) searchParams.set(key, val);
-    }
-    return request(`/roster/query?${searchParams.toString()}`);
+export async function queryRoster(matchId, params) {
+    const query = new URLSearchParams(params).toString();
+    const res = await fetch(`${API_BASE}/api/roster/${matchId}/query?${query}`);
+    if (!res.ok) throw new Error('Failed to query roster');
+    return res.json();
 }
 
-// ── Auth ─────────────────────────────────────────────────────
+// ── AUTH ──────────────────────────────────────────────────────
 
-export async function verifyAdminPassword(password) {
-    return request('/auth/verify', {
+export async function verifyAuth(password) {
+    const res = await fetch(`${API_BASE}/api/auth/verify`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
     });
+    return res.json();
 }
 
-// ── SSE URL (for EventSource) ────────────────────────────────
+// ── ANIMATIONS ───────────────────────────────────────────────
 
-export function getSSEUrl() {
-    return `${API_BASE}/events`;
+export async function triggerAnimation(matchId, animationType) {
+    const res = await fetch(`${API_BASE}/api/animation/${matchId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ animation_type: animationType }),
+    });
+    if (!res.ok) throw new Error('Failed to trigger animation');
+    return res.json();
+}
+
+// ── SSE URL helpers ──────────────────────────────────────────
+
+export function getSSEUrl(matchId) {
+    return `${API_BASE}/api/events/${matchId}`;
+}
+
+export function getGlobalSSEUrl() {
+    return `${API_BASE}/api/events`;
 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { RefreshCw, Wifi, WifiOff } from 'lucide-react';
+import { useParams, Link } from 'react-router-dom';
+import { RefreshCw, Wifi, WifiOff, ArrowLeft } from 'lucide-react';
 import * as api from '../api';
 import useSSE from '../hooks/useSSE';
 
@@ -13,10 +14,17 @@ const getFlag = (team) => {
 
 import TweetEmbed from '../components/TweetEmbed';
 import DuckAnimation from '../components/DuckAnimation';
+import GoldenDuckAnimation from '../components/GoldenDuckAnimation';
+import SilverDuckAnimation from '../components/SilverDuckAnimation';
+import FireStrikeRateAnimation from '../components/FireStrikeRateAnimation';
+import SlowBatterAnimation from '../components/SlowBatterAnimation';
+import GoodEconomyAnimation from '../components/GoodEconomyAnimation';
+import BadEconomyAnimation from '../components/BadEconomyAnimation';
 import BrandLogo from '../components/BrandLogo';
 import ThemeToggle from '../components/ThemeToggle';
 
 export default function PublicView() {
+    const { matchId } = useParams();
     const [matchData, setMatchData] = useState({
         team1: "IND", team2: "PAK", score: 0, wickets: 0, overs: 0.0, recentBall: "-", target_score: 0, equation: "", inning: 1,
         striker_name: "Striker", non_striker_name: "Non-Striker", bowler_name: "Bowler",
@@ -31,6 +39,7 @@ export default function PublicView() {
     const [scorecardInning, setScorecardInning] = useState(1);
     const [showScorecard, setShowScorecard] = useState(false);
     const [showDuck, setShowDuck] = useState(false);
+    const [activeAnimation, setActiveAnimation] = useState(null);
 
     const mapMatchState = (d) => ({
         team1: d.team1 || "IND", team2: d.team2 || "PAK",
@@ -52,8 +61,8 @@ export default function PublicView() {
     });
 
     const refreshRoster = useCallback(async () => {
-        try { const data = await api.getRoster(); setRosterList(data); } catch (e) { console.error('Roster fetch error:', e); }
-    }, []);
+        try { const data = await api.getRoster(matchId); setRosterList(data); } catch (e) { console.error('Roster fetch error:', e); }
+    }, [matchId]);
 
     useEffect(() => {
         const style = document.createElement('style');
@@ -61,27 +70,47 @@ export default function PublicView() {
         document.head.appendChild(style);
     }, []);
 
-    // SSE real-time handlers
-    const sseHandlers = useCallback(() => ({
-        match_state_update: (data) => { setMatchData(mapMatchState(data)); },
+    // Full state re-fetch on SSE reconnect (handles internet drops)
+    const handleReconnect = useCallback(async () => {
+        try {
+            const [commData, matchDataFetch] = await Promise.all([
+                api.getCommentary(matchId),
+                api.getMatchState(matchId)
+            ]);
+            if (commData) setCommentary(commData);
+            if (matchDataFetch) setMatchData(mapMatchState(matchDataFetch));
+            setIsConnected(true);
+        } catch (e) { console.error('Reconnect re-fetch error:', e); setIsConnected(false); }
+        refreshRoster();
+    }, [matchId, refreshRoster]);
+
+    // SSE real-time handlers (match-scoped)
+    const sseHandlers = {
+        match_state_update: (data) => { setMatchData(mapMatchState(data)); setIsConnected(true); },
         commentary_insert: (data) => { setCommentary(prev => prev.some(c => c.id === data.id) ? prev : [data, ...prev]); },
         commentary_update: (data) => { setCommentary(prev => prev.map(c => c.id === data.id ? data : c)); },
         commentary_delete: (data) => { setCommentary(prev => prev.filter(c => c.id !== data.id)); },
         commentary_clear: () => { setCommentary([]); },
         roster_update: () => { refreshRoster(); },
         roster_clear: () => { setRosterList([]); },
-    }), [refreshRoster]);
+        animation_trigger: (data) => {
+            if (data?.animation_type) {
+                setActiveAnimation(data.animation_type);
+            }
+        },
+    };
 
-    useSSE(sseHandlers(), true);
+    useSSE(sseHandlers, true, matchId, handleReconnect);
 
     // Initial data fetch
     useEffect(() => {
+        if (!matchId) return;
         setIsConnected(true);
         const fetchInitialData = async () => {
             try {
                 const [commData, matchDataFetch] = await Promise.all([
-                    api.getCommentary(),
-                    api.getMatchState()
+                    api.getCommentary(matchId),
+                    api.getMatchState(matchId)
                 ]);
                 if (commData) setCommentary(commData);
                 if (matchDataFetch) setMatchData(mapMatchState(matchDataFetch));
@@ -89,7 +118,7 @@ export default function PublicView() {
         };
         fetchInitialData();
         refreshRoster();
-    }, [refreshRoster]);
+    }, [matchId, refreshRoster]);
 
     const getOverSummary = (currentIndex) => {
         let runs = 0; let wickets = 0;
@@ -119,12 +148,22 @@ export default function PublicView() {
     return (
         <div className="min-h-screen bg-slate-50 dark:bg-slate-950 font-sans text-slate-900 dark:text-slate-100 pb-10 transition-colors duration-300">
             {showDuck && <DuckAnimation onComplete={() => setShowDuck(false)} />}
+            {activeAnimation === 'golden_duck' && <GoldenDuckAnimation onComplete={() => setActiveAnimation(null)} />}
+            {activeAnimation === 'silver_duck' && <SilverDuckAnimation onComplete={() => setActiveAnimation(null)} />}
+            {activeAnimation === 'duck' && <DuckAnimation onComplete={() => setActiveAnimation(null)} />}
+            {activeAnimation === 'fire_sr' && <FireStrikeRateAnimation onComplete={() => setActiveAnimation(null)} />}
+            {activeAnimation === 'slow_sr' && <SlowBatterAnimation onComplete={() => setActiveAnimation(null)} />}
+            {activeAnimation === 'good_economy' && <GoodEconomyAnimation onComplete={() => setActiveAnimation(null)} />}
+            {activeAnimation === 'bad_economy' && <BadEconomyAnimation onComplete={() => setActiveAnimation(null)} />}
 
             {/* COMPACT BROADCAST HEADER */}
             <div className="bg-slate-900 text-white relative md:sticky md:top-0 z-50 shadow-xl" style={{ borderBottom: '4px solid #FACC15' }}>
                 <div className="max-w-4xl mx-auto w-full px-4 py-5 sm:py-6">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-3 gap-3">
                         <div className="flex items-center space-x-3">
+                            <Link to="/" className="text-slate-400 hover:text-white transition-colors">
+                                <ArrowLeft size={18} />
+                            </Link>
                             <span className="text-[10px] font-bold bg-red-500 text-white px-2 py-0.5 rounded-full animate-pulse mt-1">LIVE</span>
                             <BrandLogo className="w-40 sm:w-48 h-auto" />
                         </div>

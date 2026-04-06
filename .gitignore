@@ -26,3 +26,10 @@ yarn-error.log*
 .terraform/
 terraform.tfstate
 terraform.tfstate.backup
+*.tfplan
+tfplan
+
+# Deprecated pipelines (kept locally, excluded from git)
+# These were for container-based DB/Cache — now using managed AWS services
+cicd/database-pipeline/
+cicd/cache-pipeline/

@@ -1,11 +1,25 @@
 -- ============================================================
--- Cricket Scoring App — Full Database Schema
+-- Cricket Scoring App — Full Database Schema (Multi-Match)
 -- Runs automatically on PostgreSQL container first boot
 -- ============================================================
 
--- 1. MATCH STATE — Single-row table holding the live match state
+-- 0. MATCHES — Central registry of all matches
+CREATE TABLE IF NOT EXISTS matches (
+    id TEXT PRIMARY KEY,
+    title TEXT DEFAULT '',
+    team1 TEXT DEFAULT '',
+    team2 TEXT DEFAULT '',
+    venue TEXT DEFAULT '',
+    match_format TEXT DEFAULT 'T20',
+    match_status TEXT DEFAULT 'setup',   -- 'setup', 'live', 'completed'
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 1. MATCH STATE — One row per match holding the live state
 CREATE TABLE IF NOT EXISTS match_state (
-    id TEXT PRIMARY KEY DEFAULT 'current',
+    id TEXT PRIMARY KEY,
+    match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
 
     -- Teams & Venue
     team1 TEXT DEFAULT '',
@@ -61,13 +75,13 @@ CREATE TABLE IF NOT EXISTS match_state (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Seed the single match_state row
-INSERT INTO match_state (id) VALUES ('current') ON CONFLICT (id) DO NOTHING;
+CREATE INDEX IF NOT EXISTS idx_match_state_match_id ON match_state (match_id);
 
 
--- 2. COMMENTARY — Live feed / timeline entries
+-- 2. COMMENTARY — Live feed / timeline entries per match
 CREATE TABLE IF NOT EXISTS commentary (
     id SERIAL PRIMARY KEY,
+    match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
     type TEXT DEFAULT 'text',           -- 'text', 'tweet', 'event'
     text TEXT DEFAULT '',
     overs TEXT DEFAULT '',
@@ -76,12 +90,14 @@ CREATE TABLE IF NOT EXISTS commentary (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_commentary_created_at ON commentary (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_commentary_match_created
+    ON commentary (match_id, created_at DESC);
 
 
--- 3. ROSTER — Player roster with per-innings stats
+-- 3. ROSTER — Player roster with per-innings stats per match
 CREATE TABLE IF NOT EXISTS roster (
     id SERIAL PRIMARY KEY,
+    match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
     team TEXT NOT NULL,
     player_name TEXT NOT NULL,
     inning INTEGER DEFAULT 1,
@@ -103,4 +119,5 @@ CREATE TABLE IF NOT EXISTS roster (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_roster_team_inning ON roster (team, inning);
+CREATE INDEX IF NOT EXISTS idx_roster_match_team_inning
+    ON roster (match_id, team, inning);

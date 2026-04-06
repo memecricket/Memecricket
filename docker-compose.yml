@@ -39,6 +39,8 @@ services:
   frontend:
     build:
       context: ./src/frontend
+    environment:
+      BACKEND_URL: backend:3001
     ports:
       - "80:80"
     depends_on:
